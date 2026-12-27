@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ふわふわチャット</title>
+<style>
+:root{--bg:#ffeef4;--card:#fff;--ink:#5a3846;--pink:#e8618c;--soft:#ffd9e6}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font:16px system-ui,sans-serif}
+input,button{font:inherit;color:inherit;border-radius:18px;border:2px solid var(--soft);padding:12px 16px;background:var(--card)}
+button{cursor:pointer}
+.main{background:var(--pink);border-color:var(--pink);color:#fff;font-weight:700}
+#login{max-width:420px;margin:auto;padding:32px 20px;display:grid;gap:12px}
+h1{text-align:center;font-size:24px;margin:0}
+#err{color:#b00040;margin:0}
+#room{height:100%;display:flex;flex-direction:column;max-width:600px;margin:auto}
+#bar{margin:8px 12px}
+#members{margin:0 12px;padding:0;list-style:none;max-height:35%;overflow:auto}
+#members li{display:flex;justify-content:space-between;align-items:center;padding:4px 8px}
+#members button{padding:4px 12px;font-size:13px}
+#talk{flex:1;overflow:auto;padding:12px}
+.m{margin:0 0 10px;max-width:85%;width:fit-content;background:var(--card);padding:8px 14px;border-radius:18px;white-space:pre-wrap;overflow-wrap:anywhere}
+.m small{display:block;color:var(--pink)}
+.me{margin-left:auto;background:var(--soft)}
+#send{display:flex;gap:8px;padding:10px}
+#text{flex:1;min-width:0}
+</style>
+</head>
+<body>
+<form id="login">
+  <h1>🐰<br>ふわふわチャット</h1>
+  <input id="name" placeholder="名前" maxlength="20" required>
+  <input id="icon" placeholder="アイコン（絵文字）" maxlength="4" value="🐱">
+  <input id="pass" type="password" placeholder="合言葉（全員同じもの・8文字以上）" minlength="8" required>
+  <button class="main" id="enter">入室する</button>
+  <p id="err"></p>
+</form>
+<div id="room" hidden>
+  <button id="bar"></button>
+  <ul id="members" hidden></ul>
+  <div id="talk"></div>
+  <form id="send"><input id="text" placeholder="メッセージ" maxlength="1000" autocomplete="off"><button class="main">送る</button></form>
+</div>
+<script type="module">
+const firebaseConfig = {
+  apiKey: "AIzaSyBdBMQmdaVUl758pzeEAIOBHxZu2uHRMcQ",
+  authDomain: "fir-config-33715.firebaseapp.com",
+  projectId: "fir-config-33715",
+  storageBucket: "fir-config-33715.firebasestorage.app",
+  messagingSenderId: "74867550882",
+  appId: "1:74867550882:web:fdd86b9b3f5f819feb85fb"
+};
+
+const $ = id => document.getElementById(id);
+const el = (tag, text) => { const e = document.createElement(tag); e.textContent = text; return e; };
+let stops = [];
+
+$("login").onsubmit = async ev => {
+  ev.preventDefault();
+  if (!firebaseConfig) { $("err").textContent = "Firebaseの設定がまだ入っていません。"; return; }
+  $("enter").disabled = true; $("err").textContent = "接続中…";
+  try {
+    const base = "https://www.gstatic.com/firebasejs/10.12.2/firebase-";
+    const [A, U, F] = await Promise.all(["app","auth","firestore"].map(n => import(base + n + ".js")));
+    const app = A.getApps()[0] || A.initializeApp(firebaseConfig);
+    const uid = (await U.signInAnonymously(U.getAuth(app))).user.uid;
+    const db = F.getFirestore(app);
+    const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode("fuwa:" + $("pass").value));
+    const rid = [...new Uint8Array(hash)].map(b => b.toString(16).padStart(2,"0")).join("");
+    const me = F.doc(db, "rooms", rid, "members", uid);
+    const msgs = F.collection(db, "rooms", rid, "messages");
+    const name = $("name").value.trim() || "ななし", icon = $("icon").value || "🐱";
+    await F.setDoc(me, { name, icon });
+
+    let joined = false;
+    const fail = () => leave("接続できませんでした。もう一度入室してください。");
+    stops.push(F.onSnapshot(F.collection(db, "rooms", rid, "members"), snap => {
+      if (snap.docs.some(d => d.id === uid)) joined = true;
+      else if (joined && !snap.metadata.fromCache) return leave("メンバーから削除されました。");
+      $("members").replaceChildren(...snap.docs.map(d => {
+        const li = el("li", d.data().icon + " " + d.data().name);
+        if (d.id !== uid) {
+          const b = el("button", "削除");
+          b.onclick = () => { if (b.textContent === "本当に削除") F.deleteDoc(d.ref).catch(fail); else b.textContent = "本当に削除"; };
+          li.append(b);
+        }
+        return li;
+      }));
+      count = snap.size; label();
+    }, fail));
+    stops.push(F.onSnapshot(F.query(msgs, F.orderBy("at"), F.limitToLast(100)), snap => {
+      $("talk").replaceChildren(...snap.docs.map(d => {
+        const m = d.data(), p = el("p", m.text);
+        p.className = "m" + (m.uid === uid ? " me" : "");
+        p.prepend(el("small", m.icon + " " + m.name));
+        return p;
+      }));
+      $("talk").scrollTop = $("talk").scrollHeight;
+    }, fail));
+
+    $("send").onsubmit = async e => {
+      e.preventDefault();
+      const text = $("text").value.trim();
+      if (!text) return;
+      $("text").value = "";
+      try { await F.addDoc(msgs, { uid, name, icon, text, at: F.serverTimestamp() }); }
+      catch { $("text").value = text; alert("送れませんでした"); }
+    };
+    $("login").hidden = true; $("room").hidden = false; $("err").textContent = "";
+  } catch (e) {
+    $("err").textContent = "入室できません: " + (e.code || e.message);
+  }
+  $("enter").disabled = false;
+};
+
+let count = 0;
+function label() { $("bar").textContent = "メンバー " + count + "人 " + ($("members").hidden ? "▸" : "▾"); }
+$("bar").onclick = () => { $("members").hidden = !$("members").hidden; label(); };
+function leave(message) {
+  stops.forEach(s => s()); stops = [];
+  $("room").hidden = true; $("login").hidden = false; $("err").textContent = message;
+}
+</script>
+</body>
+</html>
